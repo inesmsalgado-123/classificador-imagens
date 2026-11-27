@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Image Classifier</title>
+  <style>
+    :root {
+      color-scheme: light;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      color: #172033;
+      background: #f3f6fb;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      min-height: 100vh;
+      margin: 0;
+      display: grid;
+      place-items: center;
+      padding: 24px;
+    }
+
+    main {
+      width: min(100%, 560px);
+      padding: 32px;
+      border: 1px solid #e1e7f0;
+      border-radius: 20px;
+      background: #fff;
+      box-shadow: 0 16px 48px #18294a12;
+    }
+
+    h1 { margin: 0 0 8px; font-size: 1.7rem; }
+    .intro, #status { color: #5b667a; }
+    #status { min-height: 1.5em; margin: 18px 0 12px; }
+
+    #camera {
+      display: grid;
+      min-height: 224px;
+      place-items: center;
+      overflow: hidden;
+      border-radius: 14px;
+      background: #eef2f8;
+    }
+
+    #camera canvas { display: block; max-width: 100%; height: auto; }
+
+    .controls { display: flex; gap: 12px; margin-top: 18px; }
+
+    button {
+      min-height: 44px;
+      padding: 0 18px;
+      border: 0;
+      border-radius: 10px;
+      color: #fff;
+      background: #315ee8;
+      font: inherit;
+      font-weight: 650;
+      cursor: pointer;
+    }
+
+    button.secondary { color: #26334b; background: #e9edf5; }
+    button:disabled { opacity: .55; cursor: not-allowed; }
+
+    #predictions { display: grid; gap: 14px; margin-top: 24px; }
+    .prediction-heading { margin: 0; font-size: 1rem; }
+    .prediction { display: grid; gap: 6px; }
+    .prediction-label { display: flex; justify-content: space-between; gap: 12px; }
+    .track { height: 10px; overflow: hidden; border-radius: 99px; background: #e9edf5; }
+    .bar { width: 0; height: 100%; border-radius: inherit; background: #315ee8; transition: width .15s ease; }
+
+    @media (max-width: 480px) {
+      main { padding: 24px 18px; }
+      .controls { flex-direction: column; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Image Classifier</h1>
+    <p class="intro">Start the camera and show an object to your trained model.</p>
+    <div id="camera" aria-label="Camera preview"></div>
+    <p id="status" role="status">Loading model…</p>
+    <div class="controls">
+      <button id="start" type="button" disabled>Start camera</button>
+      <button id="stop" class="secondary" type="button" disabled>Stop camera</button>
+    </div>
+    <section id="predictions" aria-live="polite" aria-label="Model predictions"></section>
+  </main>
+
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@1.7.4/dist/tf.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@teachablemachine/image@0.8/dist/teachablemachine-image.min.js"></script>
+  <script>
+    const modelPath = "./";
+    const cameraElement = document.getElementById("camera");
+    const statusElement = document.getElementById("status");
+    const startButton = document.getElementById("start");
+    const stopButton = document.getElementById("stop");
+    const predictionsElement = document.getElementById("predictions");
+
+    let model;
+    let webcam;
+    let running = false;
+
+    async function loadModel() {
+      statusElement.textContent = "Loading model…";
+      try {
+        model = await tmImage.load(modelPath + "model.json", modelPath + "metadata.json");
+        statusElement.textContent = "Model ready. Start the camera to classify images.";
+        startButton.disabled = false;
+      } catch (error) {
+        statusElement.textContent = "Could not load the model. Make sure model.json, metadata.json, and weights.bin are together.";
+        console.error("Model loading failed:", error);
+      }
+    }
+
+    function showPredictions(predictions) {
+      if (predictionsElement.childElementCount === 0) {
+        const heading = document.createElement("h2");
+        heading.className = "prediction-heading";
+        heading.textContent = "Predictions";
+        predictionsElement.appendChild(heading);
+
+        predictions.forEach((prediction, index) => {
+          const item = document.createElement("div");
+          item.className = "prediction";
+
+          const label = document.createElement("div");
+          label.className = "prediction-label";
+
+          const name = document.createElement("span");
+          name.textContent = prediction.className;
+
+          const score = document.createElement("span");
+          score.id = "score-" + index;
+
+          const track = document.createElement("div");
+          track.className = "track";
+          const bar = document.createElement("div");
+          bar.className = "bar";
+          bar.id = "bar-" + index;
+          track.appendChild(bar);
+
+          label.append(name, score);
+          item.append(label, track);
+          predictionsElement.appendChild(item);
+        });
+      }
+
+      predictions.forEach((prediction, index) => {
+        document.getElementById("score-" + index).textContent =
+          (prediction.probability * 100).toFixed(1) + "%";
+        document.getElementById("bar-" + index).style.width =
+          (prediction.probability * 100) + "%";
+      });
+    }
+
+    async function predictLoop() {
+      if (!running) return;
+      try {
+        webcam.update();
+        const predictions = await model.predict(webcam.canvas);
+        showPredictions(predictions);
+      } catch (error) {
+        statusElement.textContent = "Prediction failed. Stop and start the camera to try again.";
+        console.error("Prediction failed:", error);
+        stopCamera();
+        return;
+      }
+      if (running) requestAnimationFrame(predictLoop);
+    }
+
+    async function startCamera() {
+      startButton.disabled = true;
+      statusElement.textContent = "Starting camera…";
+      try {
+        webcam = new tmImage.Webcam(224, 224, true);
+        await webcam.setup();
+        await webcam.play();
+        cameraElement.replaceChildren(webcam.canvas);
+        running = true;
+        stopButton.disabled = false;
+        statusElement.textContent = "Camera is running.";
+        requestAnimationFrame(predictLoop);
+      } catch (error) {
+        statusElement.textContent = "Could not start the camera. Allow camera access and try again.";
+        console.error("Camera startup failed:", error);
+        startButton.disabled = false;
+      }
+    }
+
+    function stopCamera() {
+      running = false;
+      if (webcam) {
+        webcam.stop();
+        webcam = undefined;
+      }
+      cameraElement.replaceChildren();
+      startButton.disabled = !model;
+      stopButton.disabled = true;
+      if (model) statusElement.textContent = "Camera stopped.";
+    }
+
+    startButton.addEventListener("click", startCamera);
+    stopButton.addEventListener("click", stopCamera);
+    loadModel();
+  </script>
+</body>
+</html>
